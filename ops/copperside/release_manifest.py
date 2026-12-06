@@ -13,7 +13,7 @@ with archive.open("rb") as stream:
 manifest = {
     "schema": 1,
     "version": version,
-    "upstream": "v8.0.44",
+    "upstream": "v8.0.80",
     "commit": os.environ["GITHUB_SHA"],
     "image": os.environ["CPA_IMAGE"],
     "image_id": os.environ["CPA_IMAGE_ID"],
