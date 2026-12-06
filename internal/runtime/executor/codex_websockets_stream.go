@@ -3,6 +3,7 @@ package executor
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -324,10 +325,19 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 
 	buffering := e.cfg != nil && e.cfg.Codex.StreamBootstrapBuffering
 	var bootstrapTimeout time.Duration
+	var bootstrapReadTimeout time.Duration
 	var bootstrapStart time.Time
+	var bootstrapCtx context.Context
+	var cancelBootstrap context.CancelFunc
 	var exhaustionLogged bool
 	if buffering {
 		bootstrapTimeout = e.cfg.Codex.StreamBootstrapTimeoutDuration()
+		bootstrapReadTimeout = bootstrapTimeout
+		if bootstrapReadTimeout <= 0 {
+			bootstrapReadTimeout = codexResponsesWebsocketBootstrapGuard
+		}
+		bootstrapCtx, cancelBootstrap = context.WithTimeout(ctx, bootstrapReadTimeout)
+		defer cancelBootstrap()
 		bootstrapStart = nowCodexBootstrap()
 	}
 
@@ -364,8 +374,16 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				}
 				return nil, ctx.Err()
 			}
-			msgType, payload, errRead := readCodexWebsocketMessage(ctx, sess, conn, readCh)
+			readCtx := ctx
+			if buffering {
+				readCtx = bootstrapCtx
+			}
+			msgType, payload, errRead := readCodexWebsocketMessage(readCtx, sess, conn, readCh)
 			if errRead != nil {
+				if buffering && ctx.Err() == nil && errors.Is(bootstrapCtx.Err(), context.DeadlineExceeded) && errors.Is(errRead, context.DeadlineExceeded) {
+					helps.LogWithRequestID(ctx).Debugf("codex websockets executor: bootstrap read guard exhausted after %v; releasing buffered stream", bootstrapReadTimeout)
+					break
+				}
 				mappedErr := codexWebsocketTurnEventID(mapCodexWebsocketReadError(errRead), originalPayload)
 				if sess != nil {
 					e.invalidateUpstreamConn(sess, conn, "read_error", mappedErr)
