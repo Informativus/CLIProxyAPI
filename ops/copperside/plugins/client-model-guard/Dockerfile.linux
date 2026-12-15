@@ -1,0 +1,20 @@
+# Build from the repository root with --platform linux/amd64.
+FROM ubuntu:22.04 AS builder
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl gcc libc6-dev binutils && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL https://go.dev/dl/go1.26.10.linux-amd64.tar.gz -o /tmp/go.tar.gz && \
+    echo 'ccfe7ae822d2c2f41f4fe7c956199967a4dac22d0ee0d2b2bfdb440aab3b20c5  /tmp/go.tar.gz' | sha256sum -c - && \
+    tar -C /usr/local -xzf /tmp/go.tar.gz && rm /tmp/go.tar.gz
+ENV PATH=/usr/local/go/bin:$PATH CGO_ENABLED=1 GOAMD64=v1 GOMAXPROCS=2 GOTOOLCHAIN=local
+WORKDIR /src
+
+FROM builder AS compile
+COPY go.mod go.sum ./
+COPY sdk/pluginabi ./sdk/pluginabi
+COPY sdk/pluginapi ./sdk/pluginapi
+COPY ops/copperside/plugins/client-model-guard ./ops/copperside/plugins/client-model-guard
+WORKDIR /src/ops/copperside/plugins/client-model-guard
+RUN go build -mod=readonly -trimpath -buildmode=c-shared -ldflags='-s -w' -o /out/client-model-guard-v0.1.0.so .
+
+FROM scratch
+COPY --from=compile /out/*.so /
