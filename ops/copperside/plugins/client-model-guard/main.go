@@ -112,15 +112,24 @@ func dispatch(method string, raw []byte) (any, error) {
 		return map[string]any{
 			"schema_version": pluginabi.SchemaVersion,
 			"metadata": pluginapi.Metadata{
-				Name: "client-model-guard", Version: "0.1.0", Author: "Copperside",
+				Name: "client-model-guard", Version: "0.2.0", Author: "Copperside",
 				GitHubRepository: "https://github.com/Informativus/CLIProxyAPI",
 			},
 			"capabilities": map[string]bool{
+				"management_api":                       true,
 				"request_interceptor":                  true,
 				"request_interceptor_omit_body_before": true,
 				"request_interceptor_omit_body_after":  true,
 			},
 		}, nil
+	case pluginabi.MethodManagementRegister:
+		return registerManagement(), nil
+	case pluginabi.MethodManagementHandle:
+		var req pluginapi.ManagementRequest
+		if json.Unmarshal(raw, &req) != nil {
+			return nil, errors.New("invalid management request")
+		}
+		return handleManagement(req), nil
 	case pluginabi.MethodRequestInterceptBefore:
 		var req pluginapi.RequestInterceptRequest
 		if json.Unmarshal(raw, &req) != nil {
