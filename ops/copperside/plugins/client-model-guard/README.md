@@ -17,7 +17,7 @@ docker buildx build --platform linux/amd64 \
 The build uses Go 1.26.10, CGO, `-buildmode=c-shared`, and `GOAMD64=v1`.
 Compare the artifact's SHA-256 before and after transfer. In the CPA container's
 persistent volume, stage it with a non-library extension in `/data/plugins/linux/amd64/`
-and rename it atomically to `client-model-guard-v0.1.0.so`. Use a regular file, not a
+and rename it atomically to `client-model-guard-v0.2.0.so`. Use a regular file, not a
 symlink. The Linux loader parses `<id>[-v<version>].so`; the ID must match the config.
 Use a new versioned filename for binary upgrades; do not overwrite a mapped library.
 
@@ -51,6 +51,35 @@ locally with a hidden prompt (the result, not the credential, goes into the rule
 ```sh
 python3 -c 'import getpass, hashlib; print(hashlib.sha256(b"cli-proxy-api:caller-scope:v1\0" + getpass.getpass("Client key: ").strip().encode()).hexdigest())'
 ```
+
+## Management page (0.2.0)
+
+When upgrading from 0.1.0, keep the existing config and priority. The host chooses
+one version per plugin ID. Verify the loaded version and policy after the upgrade;
+keep the previous library for rollback. No panel patch or separate service is needed.
+
+Open **Доступ к моделям** in the plugin menu of the same-origin management panel
+(verified with `Informativus/cpa-management-teams` `v1.29.5-cpa.1`). As with
+client-usage's trusted resource mode, sign in with **Запомнить пароль** on a trusted
+browser over HTTPS or localhost. The public dashboard is static and contains no
+credentials or configuration. The iframe checks the parent route, saved session and
+API origin, never stores credentials itself and does not follow redirects.
+
+- The browser reads `access/api-keys` via the authenticated v8 config API, masks
+  keys and computes scopes in memory. It uses the first key for a read-only
+  `/v1/models` listing (local registry on a standalone host), with preset families
+  as fallback. Family buttons edit literal `*family*` rules, not overlapping globs.
+- Optional client-usage names come from its authenticated report: IDs are private
+  HMACs, so only unique configured native 3+3 masks are matched. Ambiguous or short
+  keys have no inferred name. Retired scopes remain editable as unknown keys.
+- CPA authenticates `GET /v0/management/plugins/client-model-guard/policy` and
+  `POST /v0/management/plugins/client-model-guard/validate`. Both return normalized
+  scope-to-pattern maps; validation uses the registration parser without applying
+  changes. Saving converts legacy `api_keys` to scopes and replaces **only** the
+  rules array via `PUT /v8/management/config/plugins/configs/client-model-guard/rules`
+  with `If-Match` from the plugin config GET. A changed file produces HTTP 412;
+  retry reloads the file and keeps the draft, requiring review if that same scope
+  changed. Success is shown only after the active policy matches the validated one.
 
 ## Behavior and limits
 

@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Доступ к моделям</title>
+<style>
+:root { color-scheme:light; --bg:#fff; --text:#252b37; --sub:#657084; --edge:#dce1e8; --soft:#f5f7fa; --active:#ebf3ff; --accent:#2163ce; --red:#b62738; --warn:#fff0f0; --ok:#067754 }
+:root[data-theme=dark] { color-scheme:dark; --bg:#101215; --text:#e9ecf2; --sub:#abb3c3; --edge:#30353d; --soft:#191c20; --active:#152431; --accent:#8ab9ff; --red:#ff9ba5; --warn:#462a33; --ok:#79d9af }
+* { box-sizing:border-box }
+body { margin:0; padding:16px; background:var(--bg); color:var(--text); font:14px/1.45 system-ui,sans-serif }
+h1,h2,p { margin:0 } h1 { font-size:19px } h2 { font-size:15px } small,.muted { color:var(--sub); font-size:13px }
+button,input { font:inherit; border:1px solid var(--edge); border-radius:8px; padding:7px 12px; color:inherit; background:var(--bg); min-width:0 }
+button { cursor:pointer; font-weight:500; overflow-wrap:anywhere } button:disabled { cursor:default; opacity:.5 } button:enabled:hover { border-color:var(--accent) }
+:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+.row,header { display:flex; gap:8px; align-items:center; flex-wrap:wrap } header { gap:16px; padding-right:190px; min-height:48px }
+#layout { display:grid; grid-template-columns:minmax(245px,34%) minmax(0,1fr); gap:16px; margin-top:12px }
+section { background:var(--soft); border:1px solid var(--edge); border-radius:12px; padding:16px; min-width:0; overflow-wrap:anywhere }
+#search { width:100%; margin-bottom:10px } #keys { overflow:auto; max-height:calc(100vh - 185px); min-height:115px }
+.key { width:100%; display:grid; text-align:left; gap:3px; margin-bottom:5px; border-color:transparent; padding:9px 10px }
+.key[aria-pressed=true] { background:var(--active); border-color:var(--accent) } code { font:13px/1.5 ui-monospace,monospace }
+#editor { display:flex; flex-direction:column; gap:16px; align-self:start } .group { display:grid; gap:8px }
+button[aria-pressed=true].family,.pattern { color:var(--red); border-color:var(--red); background:var(--warn) }
+.pattern { padding:5px 10px; font-family:ui-monospace,monospace } #glob { flex:1 1 155px }
+#save,#retry { color:white; background:#2163ce; border-color:#2163ce }
+footer { display:flex; gap:8px; border-top:1px solid var(--edge); padding-top:14px; align-items:center; flex-wrap:wrap }
+#status { color:var(--ok); flex:1 1 180px } #status.error,.denied,#fatal { color:var(--red) }
+#fatal { margin-top:15px } [hidden] { display:none!important }
+@media(max-width:680px) { body { padding:8px } #layout { grid-template-columns:1fr; gap:10px } section { padding:12px } #keys { max-height:180px } }
+</style>
+<header><div><h1>Доступ к моделям</h1><p class="muted" id="summary">Загрузка…</p></div><button id="refresh">Обновить</button></header>
+<p id="fatal" role="alert"></p>
+<main id="layout" hidden>
+  <section aria-label="Клиентские ключи">
+    <input id="search" type="search" aria-label="Поиск ключа" placeholder="Поиск по имени, ключу или шаблону">
+    <div id="keys"></div>
+  </section>
+  <section id="editor" hidden>
+    <div><h2 id="title"></h2><code class="muted" id="scope"></code></div>
+    <div class="group"><h2>Запретить семейства</h2><div id="families" class="row"></div>
+      <small id="hint"></small></div>
+    <div class="group"><h2>Запрещённые шаблоны</h2><div class="row" id="patterns"></div>
+      <form class="row" id="add"><input id="glob" aria-label="Шаблон модели" placeholder="Например, gpt-6-*-preview" autocomplete="off" required><button>Добавить</button></form>
+      <small>Без учёта регистра. * — любое число символов, ? — один. Нажмите ×, чтобы убрать запрет.</small></div>
+    <footer><span role="status" id="status"></span><button id="retry" hidden>Обновить и повторить</button><button id="reset">Сбросить</button><button id="save">Сохранить</button></footer>
+  </section>
+</main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const root = location.pathname.replace(/\/v0\/resource\/plugins\/client-model-guard\/dashboard$/, '');
+const api = root + '/v0/management/plugins/client-model-guard';
+const config = root + '/v8/management/config/plugins/configs/client-model-guard';
+const loginError = 'Войдите в панель с опцией «Запомнить пароль» и откройте страницу из меню плагинов.';
+const conflict = 'Конфигурация изменилась. Черновик сохранён на странице.';
+const builtin = ['astra','sol','terra','luna','kimi','image'];
+let clients = [], rules = [], families = [], revision, selected, draft = [], busy = false;
+
+// Same trusted-resource session as client-usage. Never write credentials or follow redirects.
+function session() {
+  try {
+    if (parent === window || parent.location.origin !== location.origin ||
+        !/^#\/plugin-pages\/client-model-guard\/\d+(?:\?|$)/.test(parent.location.hash) ||
+        parent.localStorage.getItem('isLoggedIn') !== 'true') return;
+    const raw = parent.localStorage.getItem('cli-proxy-auth');
+    if (!raw?.startsWith('enc::v2::') || raw.length > 65536) return;
+    const salt = new TextEncoder().encode('cli-proxy-api-webui::secure-storage|' + location.host);
+    const bytes = Uint8Array.from(atob(raw.slice(9)), (c,i) => c.charCodeAt(0) ^ salt[i % salt.length]);
+    const {state} = JSON.parse(new TextDecoder().decode(bytes));
+    const base = new URL(state.apiBase.replace(/\/+$/, '').replace(/\/v8\/management$/i, ''));
+    if (state.rememberPassword === true && !base.username && !base.password && !base.search && !base.hash &&
+        base.origin + base.pathname.replace(/\/+$/, '') === location.origin + root) return state.managementKey.trim();
+  } catch { /* Missing or incompatible saved session. */ }
+}
+async function request(path, method = 'GET', body, etag, clientKey) {
+  const key = session();
+  if (!key) throw Error(loginError);
+  const headers = {Authorization: 'Bearer ' + (clientKey || key)};
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (etag) headers['If-Match'] = etag;
+  const response = await fetch(path, {method, headers, body: JSON.stringify(body), mode:'same-origin',
+    cache:'no-store', credentials:'omit', redirect:'error', referrerPolicy:'no-referrer'});
+  if (session() !== key) throw Error(loginError);
+  if (response.status === 412) throw Error(conflict);
+  if ([401,403].includes(response.status)) throw Error(loginError);
+  if (response.status === 400 && path === api + '/validate') throw Error('Проверьте синтаксис шаблонов и формат правил.');
+  if (!response.ok) throw Error('Ошибка CPA: HTTP ' + response.status);
+  return response;
+}
+async function get(path, clientKey) { return (await request(path, 'GET', undefined, undefined, clientKey)).json(); }
+async function scopeFor(key) {
+  const bytes = new TextEncoder().encode('cli-proxy-api:caller-scope:v1\0' + key.trim());
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+}
+function mask(key, first, last) {
+  const chars = Array.from(key);
+  return chars.length < 12 ? '••••••••' : chars.slice(0,first).join('') + '••••••' + chars.slice(-last).join('');
+}
+async function loadClients() {
+  const keys = await get(root + '/v8/management/config/access/api-keys');
+  const [usage, models] = await Promise.all([
+    get(root + '/v0/management/plugins/client-usage/report').catch(() => null),
+    keys.length ? get(root + '/v1/models', keys[0]).catch(() => null) : null
+  ]);
+  const names = (usage?.options?.clients || []).filter(c => c.native);
+  const ids = (models?.data || []).map(m => m.id.toLowerCase());
+  families = ids.length ? [...builtin,'claude','gemini','deepseek','qwen','grok','mistral','codex','llama','glm'].filter(f => ids.some(id => id.includes(f))) : builtin;
+  $('hint').textContent = ids.length ? 'По списку моделей CPA. Красным отмечены запреты вида *семейство*.' : 'Список моделей недоступен. Показаны стандартные семейства.';
+  return Promise.all(keys.map(async key => {
+    const short = mask(key,3,3);
+    const matches = names.filter(c => c.masked === short);
+    const name = short !== '••••••••' && matches.length === 1 && matches[0].configured &&
+      keys.filter(k => mask(k,3,3) === short).length === 1 && !keys.includes(matches[0].name) ? matches[0].name : '';
+    return {scope:await scopeFor(key), label:mask(key,6,4), name:name === short ? '' : name};
+  }));
+}
+async function readRules() {
+  const response = await request(config);
+  const tag = response.headers.get('ETag');
+  if (!tag || tag.startsWith('W/')) throw Error('CPA не вернул версию конфигурации. Сохранение отключено.');
+  const data = await response.json();
+  const list = await Promise.all((data.rules ?? []).map(async rule => {
+    const {api_keys,caller_scopes,...rest} = rule;
+    if (api_keys != null && (!Array.isArray(api_keys) || api_keys.some(k => typeof k !== 'string' || !k.trim()))) {
+      throw Error('Некорректное поле api_keys в правилах. Исправьте конфигурацию CPA.');
+    }
+    const scopes = (caller_scopes || []).map(s => s.trim().toLowerCase());
+    for (const key of api_keys || []) scopes.push(await scopeFor(key));
+    return {...rest, caller_scopes:[...new Set(scopes)]};
+  }));
+  await request(api + '/validate','POST',{rules:list});
+  return {list,tag};
+}
+function patterns(list, scope) {
+  return [...new Set(list.filter(r => r.caller_scopes.includes(scope)).flatMap(r => r.deny_models))];
+}
+function edited(list, scope, values) {
+  const result = [];
+  const added = values.filter(p => !patterns(list,scope).includes(p));
+  for (const rule of list) {
+    if (!rule.caller_scopes.includes(scope)) { result.push(rule); continue; }
+    const kept = rule.deny_models.filter(p => values.includes(p));
+    if (kept.length === rule.deny_models.length) { result.push(rule); continue; }
+    // Split only a changed shared rule. Other callers retain its complete original policy.
+    const others = rule.caller_scopes.filter(s => s !== scope);
+    if (others.length) result.push({...rule, caller_scopes:others});
+    if (kept.length) result.push({...rule, caller_scopes:[scope], deny_models:kept});
+  }
+  if (added.length) result.push({caller_scopes:[scope], deny_models:added});
+  return result;
+}
+function same(a,b) { return JSON.stringify(a) === JSON.stringify(b); }
+function dirty() { return selected && !same(patterns(rules,selected.scope),draft); }
+function button(text, fn, className) {
+  const b = document.createElement('button');
+  b.textContent = text; b.onclick = fn; b.className = className; return b;
+}
+function status(text, error = false) { $('status').textContent = text; $('status').classList.toggle('error',error); }
+function renderList() {
+  const all = new Map(clients.map(c => [c.scope,c]));
+  for (const rule of rules) for (const scope of rule.caller_scopes) {
+    if (!all.has(scope)) all.set(scope, {scope,label:'Неизвестный ключ',unknown:true});
+  }
+  $('summary').textContent = `Ключей: ${clients.length} · С ограничениями: ${clients.filter(c => patterns(rules,c.scope).length).length} · Неизвестных: ${all.size-clients.length}`;
+  $('keys').replaceChildren();
+  for (const c of all.values()) {
+    const denied = patterns(rules,c.scope);
+    const label = [c.name,c.label,c.scope.slice(0,8),...denied].join(' ').toLowerCase();
+    if (!label.includes($('search').value.toLowerCase().trim())) continue;
+    const b = button(c.name || c.label, () => choose(c), 'key');
+    b.setAttribute('aria-pressed', String(c.scope === selected?.scope));
+    const detail = document.createElement('code');
+    detail.textContent = (c.name ? c.label + ' · ' : '') + c.scope.slice(0,8);
+    const note = document.createElement('small');
+    note.textContent = denied.length ? denied.join(', ') : 'Без ограничений';
+    if (denied.length) note.className = 'denied';
+    b.append(detail,note); $('keys').append(b);
+  }
+  if (!$('keys').children.length) $('keys').textContent = 'Ключи не найдены';
+  return all;
+}
+function renderEditor() {
+  $('editor').hidden = !selected;
+  if (!selected) return;
+  $('title').textContent = selected.name || selected.label;
+  $('scope').textContent = (selected.name ? selected.label + ' · ' : '') + 'ID ' + selected.scope.slice(0,12);
+  $('families').replaceChildren();
+  for (const family of families) {
+    const value = '*' + family + '*';
+    const matches = p => p.trim().toLowerCase() === value;
+    const active = draft.some(matches);
+    const b = button(family, () => change(active ? draft.filter(p => !matches(p)) : [...draft,value]), 'family');
+    b.setAttribute('aria-pressed',String(active)); $('families').append(b);
+  }
+  $('patterns').replaceChildren(...draft.map(p => button(p + ' ×', () => change(draft.filter(v => v !== p)), 'pattern')));
+  if (!draft.length) $('patterns').textContent = 'Все модели разрешены';
+  $('save').disabled = $('reset').disabled = !dirty();
+}
+function change(values) {
+  draft = values; $('retry').hidden = true; status(dirty() ? 'Есть изменения' : ''); renderEditor();
+}
+function choose(c, force = false) {
+  if (!force && dirty() && !confirm('Отменить несохранённые изменения?')) return;
+  selected = c; $('glob').value = ''; change(c ? patterns(rules,c.scope) : []); renderList();
+}
+function lock(value) { busy = value; $('layout').inert = value; $('refresh').disabled = value; }
+async function load(scope, message = '') {
+  lock(true); $('fatal').textContent = ''; $('layout').hidden = true;
+  try {
+    if (!crypto.subtle) throw Error('Для работы с ключами требуется HTTPS или localhost.');
+    const [items, snapshot] = await Promise.all([loadClients(),readRules()]);
+    clients = items; rules = snapshot.list; revision = snapshot.tag;
+    const all = renderList(); choose(all.get(scope) || all.values().next().value,true);
+    $('layout').hidden = false; status(message);
+  } catch (e) { $('summary').textContent = 'Данные недоступны'; $('fatal').textContent = e.message; }
+  finally { lock(false); }
+}
+async function save(retry) {
+  if (busy || !dirty()) return;
+  if ($('glob').value.trim()) { status('Сначала добавьте шаблон или очистите поле.',true); return; }
+  lock(true); status('Сохранение…'); $('retry').hidden = true;
+  try {
+    const scope = selected.scope;
+    const snapshot = retry ? await readRules() : {list:rules,tag:revision};
+    if (retry && !same(patterns(snapshot.list,scope),patterns(rules,scope))) {
+      const before = patterns(rules,scope), now = patterns(snapshot.list,scope);
+      draft = [...new Set([...now.filter(p => !before.includes(p) || draft.includes(p)),...draft.filter(p => !before.includes(p))])];
+      rules = snapshot.list; revision = snapshot.tag; renderList(); renderEditor();
+      status('Этот ключ уже изменён. Проверьте объединённые шаблоны перед сохранением.',true); return;
+    }
+    const next = edited(snapshot.list,scope,draft);
+    const expected = await (await request(api + '/validate','POST',{rules:next})).json();
+    await request(config + '/rules','PUT',next,snapshot.tag);
+    status('Проверка применения…');
+    for (let i=0; i<10; i++) {
+      await new Promise(resolve => setTimeout(resolve,300));
+      const active = await get(api + '/policy');
+      if (active && Object.keys(expected).length === Object.keys(active).length &&
+          Object.keys(expected).every(k => same(expected[k],active[k]))) {
+        await load(scope,'Сохранено и применено'); return;
+      }
+    }
+    throw Error('Файл сохранён, но применение не подтверждено. Обновите страницу.');
+  } catch (e) { status(e.message,true); $('retry').hidden = e.message !== conflict; }
+  finally { lock(false); }
+}
+$('search').oninput = renderList;
+$('add').onsubmit = e => {
+  e.preventDefault(); const value = $('glob').value.trim();
+  if (value) change([...new Set([...draft,value])]); $('glob').value = '';
+};
+$('save').onclick = () => save(false);
+$('retry').onclick = () => save(true);
+$('reset').onclick = () => choose(selected,true);
+$('refresh').onclick = () => { if (!dirty() || confirm('Отменить несохранённые изменения?')) load(selected?.scope); };
+window.addEventListener('storage', () => { if (!session()) location.reload(); });
+if (session()) {
+  const html = parent.document.documentElement;
+  const theme = () => document.documentElement.dataset.theme = html.dataset.theme || '';
+  theme(); new MutationObserver(theme).observe(html,{attributes:true,attributeFilter:['data-theme']});
+}
+load();
+</script>
+</html>

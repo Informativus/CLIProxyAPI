@@ -14,7 +14,7 @@ COPY sdk/pluginabi ./sdk/pluginabi
 COPY sdk/pluginapi ./sdk/pluginapi
 COPY ops/copperside/plugins/client-model-guard ./ops/copperside/plugins/client-model-guard
 WORKDIR /src/ops/copperside/plugins/client-model-guard
-RUN go build -mod=readonly -trimpath -buildmode=c-shared -ldflags='-s -w' -o /out/client-model-guard-v0.1.0.so .
+RUN go build -mod=readonly -trimpath -buildmode=c-shared -ldflags='-s -w' -o /out/client-model-guard-v0.2.0.so .
 
 FROM scratch
 COPY --from=compile /out/*.so /
