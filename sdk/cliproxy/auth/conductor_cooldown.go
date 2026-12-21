@@ -1101,6 +1101,10 @@ func dedupeStrings(values []string) []string {
 
 // ResetQuota clears quota/cooldown state for an auth and resumes registry routing.
 func (m *Manager) ResetQuota(ctx context.Context, authID string) (*Auth, []string, error) {
+	return m.resetQuota(ctx, authID, nil)
+}
+
+func (m *Manager) resetQuota(ctx context.Context, authID string, probed *Auth) (*Auth, []string, error) {
 	if m == nil {
 		return nil, nil, nil
 	}
@@ -1120,6 +1124,13 @@ func (m *Manager) ResetQuota(ctx context.Context, authID string) (*Auth, []strin
 	m.mu.Lock()
 	auth, ok := m.auths[authID]
 	if !ok || auth == nil {
+		m.mu.Unlock()
+		return nil, nil, nil
+	}
+	// Never let an in-flight probe clear a newer failure or a replacement credential.
+	if probed != nil && (ctx.Err() != nil || auth.Generation != probed.Generation || auth.RegistrationEpoch != probed.RegistrationEpoch ||
+		!m.codexQuotaRecoveryCandidate(auth, time.Now()) || authMetadataString(auth, "account_id") != authMetadataString(probed, "account_id") ||
+		authMetadataString(auth, "access_token") != authMetadataString(probed, "access_token")) {
 		m.mu.Unlock()
 		return nil, nil, nil
 	}
