@@ -118,6 +118,25 @@ func codexLimitsAvailable(value any) bool {
 			switch {
 			case key == "error" && child != nil, key == "allowed" && child != true, key == "limit_reached" && child != false:
 				return false
+			case key == "rate_limit_reached_type" && child != nil:
+				return false
+			case key == "spend_control" && child != nil:
+				control, _ := child.(map[string]any)
+				if control["reached"] != false {
+					return false
+				}
+			case key == "model_usage" && child != nil:
+				models, ok := child.(map[string]any)
+				if !ok {
+					return false
+				}
+				for _, model := range models {
+					usage, _ := model.(map[string]any)
+					available, ok := usage["available"].(bool)
+					if !ok || (!available && usage["available_at"] != nil) {
+						return false
+					}
+				}
 			case key == "additional_rate_limits" && child != nil:
 				limits, ok := child.([]any)
 				if !ok {
@@ -129,7 +148,7 @@ func codexLimitsAvailable(value any) bool {
 						return false
 					}
 				}
-			case key == "rate_limit" || strings.HasSuffix(key, "_rate_limit"):
+			case key == "rate_limit" || (child != nil && strings.HasSuffix(key, "_rate_limit")):
 				limit, _ := child.(map[string]any)
 				if limit["allowed"] != true || limit["limit_reached"] != false || limit["primary_window"] == nil {
 					return false
